@@ -26,4 +26,9 @@ export default defineConfig([
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
     },
   },
+  {
+    // the interviewer's server code and its tests run on Node, not in the browser
+    files: ['api/**/*.js', 'test/**/*.js'],
+    languageOptions: { globals: globals.node },
+  },
 ])

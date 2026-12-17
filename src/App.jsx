@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { SEED, MAX_ANSWERS, MAX_ANSWER_CHARS, MAX_JOB_CHARS } from '../api/_interview.js'
 
 const styles = `
   @import url('https://fonts.googleapis.com/css2?family=DM+Mono:ital,wght@0,300;0,400;0,500;1,300&family=Syne:wght@400;500;600;700;800&display=swap');
@@ -456,6 +457,32 @@ const styles = `
     letter-spacing: 0.05em;
   }
 
+  .btn-secondary {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 24px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: border-color 0.2s, color 0.2s;
+  }
+
+  .btn-secondary:hover {
+    border-color: var(--border-active);
+    color: var(--text);
+  }
+
+  .landing-note {
+    margin: 14px 0 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    text-align: center;
+  }
+
   .form-error {
     color: #ff7a7a;
     font-size: 13px;
@@ -464,11 +491,17 @@ const styles = `
   }
 `
 
+// A made-up job post, so a visitor can start in one click.
+const SAMPLE_JOB = `Software Engineering Intern, Backend (Summer)
+
+You'll help build the services behind a consumer app: REST APIs in Python, a PostgreSQL database, and background jobs. You'll write tests, review code with the team, and track down why things get slow.
+
+We're looking for someone who knows data structures and algorithms, has built at least one project with a database, and can explain their thinking out loud. Nice to have: caching, queues, or any cloud experience.`
+
 const textOf = (content) =>
   typeof content === 'string' ? content : content.filter(b => b.type === 'text').map(b => b.text).join('\n\n')
 
 export default function App() {
-  const [apiKey, setApiKey] = useState('')
   const [jobDescription, setJobDescription] = useState('')
   const [messages, setMessages] = useState([])
   const [userInput, setUserInput] = useState('')
@@ -477,62 +510,39 @@ export default function App() {
   const [error, setError] = useState('')
   const messagesEndRef = useRef(null)
   const textareaRef = useRef(null)
+  // the opening message isn't an answer, so it doesn't count
+  const answersGiven = Math.max(0, messages.filter(m => m.role === 'user').length - 1)
+  const finished = answersGiven >= MAX_ANSWERS
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, loading])
 
-  const systemPrompt = `You are a senior technical interviewer conducting a real technical interview.
-The candidate has applied for this role:
-
-${jobDescription}
-
-Interviewing rules:
-- Ask one focused question at a time
-- If the answer is wrong or incomplete, do NOT immediately correct them. Probe with a follow-up first.
-- If a question is complex, break it into parts and ask one part at a time
-- If the candidate says they don't know, give a small hint and let them try again before explaining
-- After 5-6 exchanges, end the interview naturally and give honest, specific feedback on their performance
-- Keep your responses concise — like a real interviewer, not a lecture
-- Do not use markdown formatting, just plain text
-- When relevant, reference real LeetCode problems by name and number (e.g. "Two Sum - problem 1") to ground your questions in real interview practice`
-
-  const callAPI = async (msgs) => {
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'anthropic-beta': 'server-side-fallback-2026-07-01',
-        'anthropic-dangerous-direct-browser-access': 'true'
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-5-5',
-        // thinking counts toward this, so it leaves room beyond the short reply
-        max_tokens: 4000,
-        thinking: { type: 'adaptive' },
-        output_config: { effort: 'low' },
-        // if a safety check declines, the API retries on another model in the same call
-        fallbacks: 'default',
-        system: systemPrompt,
-        messages: msgs
+  // The interviewer runs on the server (api/interview.js), which holds the key and the daily stop.
+  const callAPI = async (msgs, job = jobDescription) => {
+    let response
+    try {
+      response = await fetch('/api/interview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job, messages: msgs })
       })
-    })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error?.message || `The interviewer couldn't answer (error ${response.status}).`)
-    if (data.stop_reason === 'refusal') throw new Error("The interviewer wouldn't answer that one. Try saying it another way.")
+    } catch {
+      throw new Error("Couldn't reach the interviewer. Check your connection and try again.")
+    }
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.error || `The interviewer couldn't answer (error ${response.status}).`)
     // the whole reply goes back on the next turn, thinking blocks included, unchanged
     return data.content
   }
 
-  const startInterview = async () => {
+  const startInterview = async (job = jobDescription) => {
     setError('')
     setStarted(true)
     setLoading(true)
-    const seed = [{ role: 'user', content: 'Start the interview. Open with your first question.' }]
+    const seed = [{ role: 'user', content: SEED }]
     try {
-      const reply = await callAPI(seed)
+      const reply = await callAPI(seed, job)
       setMessages([...seed, { role: 'assistant', content: reply }])
     } catch (e) {
       setError(e.message)
@@ -542,7 +552,7 @@ Interviewing rules:
   }
 
   const sendMessage = async () => {
-    if (!userInput.trim() || loading) return
+    if (!userInput.trim() || loading || finished) return
     const answer = userInput
     const newMessages = [...messages, { role: 'user', content: answer }]
     setMessages(newMessages)
@@ -589,21 +599,11 @@ Interviewing rules:
               </p>
 
               <div className="form-group">
-                <label className="form-label">Anthropic API Key</label>
-                <input
-                  type="password"
-                  className="form-input"
-                  placeholder="sk-ant-..."
-                  value={apiKey}
-                  onChange={e => setApiKey(e.target.value)}
-                />
-              </div>
-
-              <div className="form-group">
                 <label className="form-label">Job Description</label>
                 <textarea
                   className="form-textarea"
                   placeholder="Paste the full job description here..."
+                  maxLength={MAX_JOB_CHARS}
                   value={jobDescription}
                   onChange={e => setJobDescription(e.target.value)}
                 />
@@ -611,11 +611,18 @@ Interviewing rules:
 
               <button
                 className="btn-primary"
-                onClick={startInterview}
-                disabled={!apiKey.trim() || !jobDescription.trim()}
+                onClick={() => startInterview()}
+                disabled={!jobDescription.trim()}
               >
                 Begin Interview
               </button>
+              <button
+                className="btn-secondary"
+                onClick={() => { setJobDescription(SAMPLE_JOB); startInterview(SAMPLE_JOB) }}
+              >
+                or try a sample job
+              </button>
+              <p className="landing-note">Free to try, no key needed. Up to {MAX_ANSWERS} answers an interview.</p>
               {error && <p className="form-error">{error}</p>}
             </div>
           </div>
@@ -671,21 +678,22 @@ Interviewing rules:
                 <textarea
                   ref={textareaRef}
                   className="answer-input"
-                  placeholder="Type your answer..."
+                  placeholder={finished ? "That's the end of this interview." : 'Type your answer...'}
+                  maxLength={MAX_ANSWER_CHARS}
                   value={userInput}
                   onChange={e => setUserInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  disabled={loading}
+                  disabled={loading || finished}
                   rows={1}
                 />
-                <button className="btn-send" onClick={sendMessage} disabled={loading || !userInput.trim()}>
+                <button className="btn-send" onClick={sendMessage} disabled={loading || finished || !userInput.trim()}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="#0a0a0f" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
                   </svg>
                 </button>
               </div>
-              <p className="input-hint">Enter to send · Shift+Enter for new line</p>
+              <p className="input-hint">{finished ? 'End the session to start a new one' : 'Enter to send · Shift+Enter for new line'}</p>
             </div>
           </div>
         )}
