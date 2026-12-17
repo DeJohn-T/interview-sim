@@ -455,7 +455,17 @@ const styles = `
     margin-top: 8px;
     letter-spacing: 0.05em;
   }
+
+  .form-error {
+    color: #ff7a7a;
+    font-size: 13px;
+    margin: 12px 0 0;
+    line-height: 1.5;
+  }
 `
+
+const textOf = (content) =>
+  typeof content === 'string' ? content : content.filter(b => b.type === 'text').map(b => b.text).join('\n\n')
 
 export default function App() {
   const [apiKey, setApiKey] = useState('')
@@ -464,6 +474,7 @@ export default function App() {
   const [userInput, setUserInput] = useState('')
   const [started, setStarted] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const messagesEndRef = useRef(null)
   const textareaRef = useRef(null)
 
@@ -483,8 +494,8 @@ Interviewing rules:
 - If the candidate says they don't know, give a small hint and let them try again before explaining
 - After 5-6 exchanges, end the interview naturally and give honest, specific feedback on their performance
 - Keep your responses concise — like a real interviewer, not a lecture
-- Do not use markdown formatting, just plain text`
-- 'When relevant, reference real LeetCode problems by name and number (e.g. "Two Sum - problem 1") to ground your questions in real interview practice'
+- Do not use markdown formatting, just plain text
+- When relevant, reference real LeetCode problems by name and number (e.g. "Two Sum - problem 1") to ground your questions in real interview practice`
 
   const callAPI = async (msgs) => {
     const response = await fetch('https://api.anthropic.com/v1/messages', {
@@ -493,36 +504,60 @@ Interviewing rules:
         'Content-Type': 'application/json',
         'x-api-key': apiKey,
         'anthropic-version': '2023-06-01',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
         'anthropic-dangerous-direct-browser-access': 'true'
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
+        model: 'claude-sonnet-5-5',
+        // thinking counts toward this, so it leaves room beyond the short reply
+        max_tokens: 4000,
+        thinking: { type: 'adaptive' },
+        output_config: { effort: 'low' },
+        // if a safety check declines, the API retries on another model in the same call
+        fallbacks: 'default',
         system: systemPrompt,
         messages: msgs
       })
     })
     const data = await response.json()
-    return data.content[0].text
+    if (!response.ok) throw new Error(data.error?.message || `The interviewer couldn't answer (error ${response.status}).`)
+    if (data.stop_reason === 'refusal') throw new Error("The interviewer wouldn't answer that one. Try saying it another way.")
+    // the whole reply goes back on the next turn, thinking blocks included, unchanged
+    return data.content
   }
 
   const startInterview = async () => {
+    setError('')
     setStarted(true)
     setLoading(true)
     const seed = [{ role: 'user', content: 'Start the interview. Open with your first question.' }]
-    const reply = await callAPI(seed)
-    setMessages([...seed, { role: 'assistant', content: reply }])
+    try {
+      const reply = await callAPI(seed)
+      setMessages([...seed, { role: 'assistant', content: reply }])
+    } catch (e) {
+      setError(e.message)
+      setStarted(false)
+    }
     setLoading(false)
   }
 
   const sendMessage = async () => {
     if (!userInput.trim() || loading) return
-    const newMessages = [...messages, { role: 'user', content: userInput }]
+    const answer = userInput
+    const newMessages = [...messages, { role: 'user', content: answer }]
     setMessages(newMessages)
     setUserInput('')
+    setError('')
     setLoading(true)
-    const reply = await callAPI(newMessages)
-    setMessages([...newMessages, { role: 'assistant', content: reply }])
+    try {
+      const reply = await callAPI(newMessages)
+      setMessages([...newMessages, { role: 'assistant', content: reply }])
+    } catch (e) {
+      // put the answer back so it can be sent again
+      setMessages(messages)
+      setUserInput(answer)
+      setError(e.message)
+    }
     setLoading(false)
   }
 
@@ -581,6 +616,7 @@ Interviewing rules:
               >
                 Begin Interview
               </button>
+              {error && <p className="form-error">{error}</p>}
             </div>
           </div>
         ) : (
@@ -593,7 +629,7 @@ Interviewing rules:
                   Live
                 </div>
               </div>
-              <button className="btn-end" onClick={() => { setStarted(false); setMessages([]) }}>
+              <button className="btn-end" onClick={() => { setStarted(false); setMessages([]); setError('') }}>
                 End Session
               </button>
             </div>
@@ -608,7 +644,7 @@ Interviewing rules:
                     {m.role === 'assistant' ? 'Interviewer' : 'You'}
                   </div>
                   <div className={`message-bubble ${m.role === 'assistant' ? 'ai' : 'user'}`}>
-                    {m.content}
+                    {textOf(m.content)}
                   </div>
                 </div>
               ))}
@@ -630,6 +666,7 @@ Interviewing rules:
             </div>
 
             <div className="input-area">
+              {error && <p className="form-error">{error}</p>}
               <div className="input-wrapper">
                 <textarea
                   ref={textareaRef}
